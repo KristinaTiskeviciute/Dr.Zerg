@@ -31,25 +31,43 @@ export const MUSIC_SPEEDUP_PER_STEP = 0.05; // music plays this much faster per 
 export const MUSIC_MAX_RATE = 1.5; // …up to this
 export const ENDGAME_GERMS = 3; // at this many germs or fewer (on any board in a match), the music gets urgent
 export const ENDGAME_MUSIC_BOOST = 0.2; // extra music speed in the endgame
-export const MIN_FALL_INTERVAL_MS = 80; // speed-up cap
+export const MIN_FALL_INTERVAL_MS = 80; // speed-up cap (keep below FEEL_SCALE_FROM_MS)
 export const SOFT_DROP_MULTIPLIER = 10;
 
 // --- Movement feel ---
 // Holding left/right: one step at once, then auto-repeat after DAS_DELAY_MS, every DAS_REPEAT_MS.
-// Values from the NES original (16 and 6 frames).
+// Values from the NES original (16 and 6 frames). They hold at normal fall speeds; as the
+// capsules fall faster they shrink, down to the FAST_ values at the fastest fall (see fastFeel).
 export const DAS_DELAY_MS = 267;
 export const DAS_REPEAT_MS = 100;
+export const FAST_DAS_DELAY_MS = 150;
+export const FAST_DAS_REPEAT_MS = 50;
+/** At this fall interval and slower, controls keep their normal timings; faster, they speed up. */
+export const FEEL_SCALE_FROM_MS = 500;
+/** How far a fall interval is toward the fastest: 0 at FEEL_SCALE_FROM_MS or slower, 1 at MIN_FALL_INTERVAL_MS. */
+export function fastFeel(fallIntervalMs: number): number {
+  return Math.min(1, Math.max(0, (FEEL_SCALE_FROM_MS - fallIntervalMs) / (FEEL_SCALE_FROM_MS - MIN_FALL_INTERVAL_MS)));
+}
 export const LOCK_DELAY_MS = 250;
 /** Pause between capsules while the next one is tossed from the preview into the bottle. */
 export const ENTRY_DELAY_MS = 350;
+/**
+ * Down still held when a new capsule appears: it starts dropping after this long (let go
+ * before then and it doesn't; press again and it drops at once). Matches the entry pause,
+ * so the capsule hangs at the top as usual and you can turn or move it first.
+ */
+export const SOFT_DROP_CARRY_MS = ENTRY_DELAY_MS;
 
 // --- Clearing and gravity ---
 export const CLEAR_ANIMATION_MS = 420;
 export const GRAVITY_STEP_MS = 200; // loose halves after a clear (was 120; felt too fast)
 
 // --- Garbage ---
-export const GARBAGE_FALL_STEP_MS = 220; // was 120; felt too fast. Fast garbage + ↓ divides this by FAST_GARBAGE_MULTIPLIER
+export const GARBAGE_FALL_STEP_MS = 220; // was 120; felt too fast. Fast garbage + ↓ divides this by the fast multiplier
+/** Fast garbage + ↓: falling garbage and loose halves go this many times faster at normal speeds… */
 export const FAST_GARBAGE_MULTIPLIER = 4;
+/** …rising to this at the fastest fall (see fastFeel). */
+export const MAX_FAST_GARBAGE_MULTIPLIER = 10;
 export const MAX_GARBAGE_PER_ATTACK = 4;
 export const MIN_CLEARS_FOR_GARBAGE = 2;
 

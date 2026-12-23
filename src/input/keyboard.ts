@@ -1,4 +1,7 @@
-import { DAS_DELAY_MS, DAS_REPEAT_MS } from '../config';
+import {
+  DAS_DELAY_MS, DAS_REPEAT_MS, FAST_DAS_DELAY_MS, FAST_DAS_REPEAT_MS, fastFeel,
+  SOFT_DROP_CARRY_MS,
+} from '../config';
 import { StepInput } from '../core/game';
 import { isTyping } from '../ui/chat';
 
@@ -15,9 +18,19 @@ export const DEFAULT_BINDINGS: Bindings = {
   rotateCCW: ['KeyZ'],
 };
 
+/** Auto-repeat timings for a fall speed: NES values at normal speeds, quicker as the capsules fall faster. */
+export function dasTimings(fallIntervalMs?: number): { delay: number; repeat: number } {
+  if (fallIntervalMs === undefined) return { delay: DAS_DELAY_MS, repeat: DAS_REPEAT_MS };
+  const f = fastFeel(fallIntervalMs);
+  return {
+    delay: DAS_DELAY_MS + (FAST_DAS_DELAY_MS - DAS_DELAY_MS) * f,
+    repeat: DAS_REPEAT_MS + (FAST_DAS_REPEAT_MS - DAS_REPEAT_MS) * f,
+  };
+}
+
 /**
  * Turns key events into per-step game input, with DAS for sideways movement:
- * one move on press, then auto-repeat after DAS_DELAY_MS at DAS_REPEAT_MS.
+ * one move on press, then auto-repeat (see dasTimings).
  */
 export class KeyboardInput {
   private readonly held = new Set<Action>();
@@ -27,8 +40,12 @@ export class KeyboardInput {
   private dasTimer = 0;
   private repeating = false;
   private freshPress = false;
-  /** Keys held over from the previous capsule that are ignored until released and pressed again (soft drop). */
+  /**
+   * Keys held over from the previous capsule (soft drop): ignored until pressed again, or
+   * until carryTimer runs out while still held.
+   */
   private readonly blocked = new Set<Action>();
+  private carryTimer = 0;
   /** While false, keys pass through untouched (so Space still works on menu buttons). */
   enabled = false;
   /** Touch controls: one-column moves waiting their turn (a quick drag can ask for several at once). */
@@ -78,11 +95,14 @@ export class KeyboardInput {
   }
 
   /**
-   * Call when a new capsule spawns. A held soft drop is ignored until pressed again;
+   * Call when a new capsule spawns. A held soft drop waits SOFT_DROP_CARRY_MS (or a fresh press);
    * a held left/right restarts its auto-repeat (no instant move, then DAS as if newly held).
    */
   onNewCapsule(): void {
-    if (this.held.has('softDrop')) this.blocked.add('softDrop');
+    if (this.held.has('softDrop')) {
+      this.blocked.add('softDrop');
+      this.carryTimer = SOFT_DROP_CARRY_MS;
+    }
     if (this.horizontal && this.held.has(this.horizontal)) {
       this.freshPress = false;
       this.repeating = false;
@@ -90,8 +110,13 @@ export class KeyboardInput {
     }
   }
 
-  /** Call once per simulation step. */
-  poll(dt: number): StepInput {
+  /** Call once per simulation step. Pass the board's fall interval so auto-repeat speeds up with it. */
+  poll(dt: number, fallIntervalMs?: number): StepInput {
+    const das = dasTimings(fallIntervalMs);
+    if (this.blocked.has('softDrop') && this.held.has('softDrop')) {
+      this.carryTimer -= dt;
+      if (this.carryTimer <= 0) this.blocked.delete('softDrop');
+    }
     const out: StepInput = {
       rotateCW: this.pressed.has('rotateCW'),
       rotateCCW: this.pressed.has('rotateCCW'),
@@ -109,13 +134,13 @@ export class KeyboardInput {
         this.repeating = false;
       } else if (this.held.has(this.horizontal)) {
         this.dasTimer += dt;
-        if (!this.repeating && this.dasTimer >= DAS_DELAY_MS) {
+        if (!this.repeating && this.dasTimer >= das.delay) {
           out[this.horizontal] = true;
           this.repeating = true;
           this.dasTimer = 0;
-        } else if (this.repeating && this.dasTimer >= DAS_REPEAT_MS) {
+        } else if (this.repeating && this.dasTimer >= das.repeat) {
           out[this.horizontal] = true;
-          this.dasTimer -= DAS_REPEAT_MS;
+          this.dasTimer -= das.repeat;
         }
       }
       if (!this.held.has(this.horizontal)) {

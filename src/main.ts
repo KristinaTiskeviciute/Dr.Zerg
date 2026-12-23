@@ -881,7 +881,7 @@ function step(): void {
   if (!session) return;
   if (session.kind === 'solo' || session.kind === 'online') {
     const g = session.game;
-    g.step(SIM_STEP_MS, keyboard.poll(SIM_STEP_MS));
+    g.step(SIM_STEP_MS, keyboard.poll(SIM_STEP_MS, g.fallIntervalMs()));
     const events = g.drainEvents();
     handleYourEvents(events, keyboard, session.kind === 'online' ? session.rumble : rumble);
     youFx.onEvents(events);
@@ -892,7 +892,7 @@ function step(): void {
     if (g.isOver) (session.kind === 'solo' ? onSoloOver : onOnlineOver)(g);
   } else {
     const { match, seats } = session;
-    const inputs = seats.map((s, k) => (s.kind === 'cpu' ? s.ai.poll(match.games[k], SIM_STEP_MS) : s.input.poll(SIM_STEP_MS)));
+    const inputs = seats.map((s, k) => (s.kind === 'cpu' ? s.ai.poll(match.games[k], SIM_STEP_MS) : s.input.poll(SIM_STEP_MS, match.games[k].fallIntervalMs())));
     const events = match.step(SIM_STEP_MS, inputs);
     seats.forEach((s, k) => { if (s.kind === 'person') handleYourEvents(events[k], s.input, s.rumble); });
     youFx.onEvents(events[0]);
@@ -919,7 +919,7 @@ function sendGarbage(s: OnlineSession, events: GameEvent[], as?: string): void {
 /** Your couch guests' boards: one step each, with their own controller, sounds and rumble. */
 function stepGuests(s: OnlineSession): void {
   s.guests.forEach((g, k) => {
-    g.game.step(SIM_STEP_MS, g.input.poll(SIM_STEP_MS));
+    g.game.step(SIM_STEP_MS, g.input.poll(SIM_STEP_MS, g.game.fallIntervalMs()));
     const events = g.game.drainEvents();
     handleYourEvents(events, g.input, g.rumble);
     opponents.fx(k).onEvents(events);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { LOCK_DELAY_MS } from '../config';
+import { FAST_GARBAGE_MULTIPLIER, LOCK_DELAY_MS, MAX_FAST_GARBAGE_MULTIPLIER, MIN_FALL_INTERVAL_MS } from '../config';
 import { Board } from './board';
 import { fits } from './capsule';
 import { pickGarbageColumns, garbageForChain } from './garbage';
@@ -305,5 +305,18 @@ describe('pickGarbageColumns', () => {
     for (const c of [0, 2, 4, 6]) b.set(0, c, { kind: 'germ', color: R });
     const cols = pickGarbageColumns(b, 4, new Rng(3));
     expect(cols.every(c => c % 2 === 1)).toBe(true);
+  });
+});
+
+describe('Fast garbage speed', () => {
+  it('is 4x at normal speeds and grows to 10x as the capsules fall faster', () => {
+    const g = new Game({ level: 0, speed: 'med', seed: 1 });
+    expect(g.fastGarbageMultiplier()).toBe(FAST_GARBAGE_MULTIPLIER);
+    g.pieceIndex = 400; // many speed-ups: at the fall-speed cap
+    expect(g.fallIntervalMs()).toBe(MIN_FALL_INTERVAL_MS);
+    expect(g.fastGarbageMultiplier()).toBe(MAX_FAST_GARBAGE_MULTIPLIER);
+    const high = new Game({ level: 0, speed: 'high', seed: 1 });
+    expect(high.fastGarbageMultiplier()).toBeGreaterThan(FAST_GARBAGE_MULTIPLIER);
+    expect(high.fastGarbageMultiplier()).toBeLessThan(MAX_FAST_GARBAGE_MULTIPLIER);
   });
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { DAS_DELAY_MS } from '../config';
-import { KeyboardInput } from './keyboard';
+import { DAS_DELAY_MS, DAS_REPEAT_MS, FAST_DAS_DELAY_MS, FAST_DAS_REPEAT_MS, MIN_FALL_INTERVAL_MS, SOFT_DROP_CARRY_MS } from '../config';
+import { dasTimings, KeyboardInput } from './keyboard';
 
 const STEP = 1000 / 60;
 
@@ -19,6 +19,26 @@ function setup() {
   };
   return { kb, key, movesOver };
 }
+
+describe('dasTimings', () => {
+  it('uses the NES timings at normal speeds and the fast ones at the fastest fall', () => {
+    expect(dasTimings(800)).toEqual({ delay: DAS_DELAY_MS, repeat: DAS_REPEAT_MS });
+    expect(dasTimings(500)).toEqual({ delay: DAS_DELAY_MS, repeat: DAS_REPEAT_MS });
+    expect(dasTimings(MIN_FALL_INTERVAL_MS)).toEqual({ delay: FAST_DAS_DELAY_MS, repeat: FAST_DAS_REPEAT_MS });
+    const mid = dasTimings(300);
+    expect(mid.delay).toBeLessThan(DAS_DELAY_MS);
+    expect(mid.delay).toBeGreaterThan(FAST_DAS_DELAY_MS);
+  });
+
+  it('a held direction auto-repeats sooner when the capsules fall fast', () => {
+    const kb = new KeyboardInput();
+    kb.enabled = true;
+    kb.press('right');
+    let n = 0;
+    for (let t = 0; t < 180; t += STEP) if (kb.poll(STEP, MIN_FALL_INTERVAL_MS).right) n++;
+    expect(n).toBe(2); // the press, then the first repeat at 150 ms (slow speeds: not until 267 ms)
+  });
+});
 
 describe('KeyboardInput', () => {
   it('moves once on press, then auto-repeats after the DAS delay', () => {
@@ -47,7 +67,7 @@ describe('KeyboardInput', () => {
     expect(movesOver(STEP)).toBe(1);
   });
 
-  it('soft drop held into a new capsule is ignored until pressed again', () => {
+  it('soft drop held into a new capsule waits, then drops; a fresh press drops at once', () => {
     const { kb, key } = setup();
     key('keydown', 'ArrowDown');
     expect(kb.poll(STEP).softDrop).toBe(true);
@@ -56,6 +76,27 @@ describe('KeyboardInput', () => {
     key('keyup', 'ArrowDown');
     key('keydown', 'ArrowDown');
     expect(kb.poll(STEP).softDrop).toBe(true);
+  });
+
+  it('soft drop still held after the carry pause starts dropping the new capsule', () => {
+    const { kb, key } = setup();
+    key('keydown', 'ArrowDown');
+    kb.poll(STEP);
+    kb.onNewCapsule();
+    let t = 0;
+    for (; t < SOFT_DROP_CARRY_MS - 20; t += STEP) expect(kb.poll(STEP).softDrop).toBe(false);
+    for (; t < SOFT_DROP_CARRY_MS + 20; t += STEP) kb.poll(STEP);
+    expect(kb.poll(STEP).softDrop).toBe(true);
+  });
+
+  it('letting go of down during the carry pause cancels it', () => {
+    const { kb, key } = setup();
+    key('keydown', 'ArrowDown');
+    kb.poll(STEP);
+    kb.onNewCapsule();
+    kb.poll(STEP);
+    key('keyup', 'ArrowDown');
+    for (let t = 0; t < SOFT_DROP_CARRY_MS + 50; t += STEP) expect(kb.poll(STEP).softDrop).toBe(false);
   });
 
   it('keys pressed after the spawn are not blocked', () => {

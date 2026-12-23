@@ -5,9 +5,11 @@ import {
   ENTRY_DELAY_MS,
   FALL_INTERVAL_MS,
   FAST_GARBAGE_MULTIPLIER,
+  fastFeel,
   GARBAGE_FALL_STEP_MS,
   GRAVITY_STEP_MS,
   LOCK_DELAY_MS,
+  MAX_FAST_GARBAGE_MULTIPLIER,
   MIN_FALL_INTERVAL_MS,
   SOFT_DROP_MULTIPLIER,
   SPEEDUP_EVERY_N_CAPSULES,
@@ -148,6 +150,11 @@ export class Game {
     return Math.max(MIN_FALL_INTERVAL_MS, FALL_INTERVAL_MS[this.speed] * SPEEDUP_FACTOR ** this.speedStep);
   }
 
+  /** Fast garbage + ↓: how many times faster garbage and loose halves fall. Grows as the capsules fall faster. */
+  fastGarbageMultiplier(): number {
+    return FAST_GARBAGE_MULTIPLIER + (MAX_FAST_GARBAGE_MULTIPLIER - FAST_GARBAGE_MULTIPLIER) * fastFeel(this.fallIntervalMs());
+  }
+
   /** Queue an opponent's attack. It drops after the current capsule locks and settles. */
   receiveGarbage(colors: Color[]): void {
     if (colors.length === 0 || this.isOver) return;
@@ -237,7 +244,7 @@ export class Game {
   /** Loose halves falling after a clear. With Fast garbage on, holding Down speeds this up too. */
   private stepSettling(dt: number, input: StepInput): void {
     const fast = this.fastGarbage && (input.downHeld ?? input.softDrop);
-    this.phaseTimer += dt * (fast ? FAST_GARBAGE_MULTIPLIER : 1);
+    this.phaseTimer += dt * (fast ? this.fastGarbageMultiplier() : 1);
     while (this.phaseTimer >= GRAVITY_STEP_MS) {
       this.phaseTimer -= GRAVITY_STEP_MS;
       if (!this.board.gravityStep()) return this.resolve();
@@ -246,7 +253,7 @@ export class Game {
 
   private stepGarbage(dt: number, input: StepInput): void {
     const fast = this.fastGarbage && (input.downHeld ?? input.softDrop);
-    this.phaseTimer += dt * (fast ? FAST_GARBAGE_MULTIPLIER : 1);
+    this.phaseTimer += dt * (fast ? this.fastGarbageMultiplier() : 1);
     while (this.phaseTimer >= GARBAGE_FALL_STEP_MS) {
       this.phaseTimer -= GARBAGE_FALL_STEP_MS;
       if (!this.board.gravityStep()) {
