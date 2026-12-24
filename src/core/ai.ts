@@ -37,8 +37,16 @@ export type Move = 'left' | 'right' | 'cw' | 'ccw' | 'down';
 
 const stateKey = (c: Capsule) => `${c.row},${c.col},${c.orientation}`;
 
-/** Same cells + colors = same result (e.g. a red-red capsule turned 180°). */
-const resultKey = (c: Capsule) => capsuleHalves(c).map(h => `${h.pos.row},${h.pos.col},${h.color}`).sort().join('|');
+/**
+ * Same cells + colors = same result (e.g. a red-red capsule turned 180°). A number, not a
+ * string: the search computes this for every state it visits.
+ */
+function resultKey(c: Capsule): number {
+  const [a, b] = capsuleHalves(c);
+  const ka = ((a.pos.row + 2) * 64 + a.pos.col) * 4 + a.color;
+  const kb = ((b.pos.row + 2) * 64 + b.pos.col) * 4 + b.color;
+  return ka < kb ? ka * 1e5 + kb : kb * 1e5 + ka;
+}
 
 // Sideways moves and rotations come before 'down', so among equally short paths the
 // search prefers lining up high and dropping, and only tucks in late when it has to.
@@ -60,30 +68,41 @@ function neighbours(board: Board, c: Capsule): [Move, Capsule | null][] {
 function explore(
   board: Board, start: Capsule, visit: (c: Capsule, path: () => Move[]) => boolean | void,
 ): void {
-  const parent = new Map<string, { from: string | null; move: Move | null; cap: Capsule }>();
-  parent.set(stateKey(start), { from: null, move: null, cap: start });
-  const queue: Capsule[] = [start];
-  const pathTo = (key: string) => {
+  // States are numbered by row/col/orientation (rows from -2, cols from -2: a capsule can poke
+  // one row above the bottle). Plain arrays instead of a Map with string keys: this search
+  // runs a dozen times per CPU decision and again on every step the capsule moves.
+  const width = board.cols + 4;
+  const id = (c: Capsule) => ((c.row + 2) * width + c.col + 2) * 4 + c.orientation;
+  const from = new Int32Array((board.rows + 4) * width * 4).fill(UNSEEN);
+  const via: Move[] = [];
+  const pathTo = (k: number) => {
     const moves: Move[] = [];
-    for (let p = parent.get(key)!; p.from !== null; p = parent.get(p.from)!) moves.push(p.move!);
+    for (let p = k; from[p] !== START; p = from[p]) moves.push(via[p]);
     return moves.reverse();
   };
+  from[id(start)] = START;
+  const queue: Capsule[] = [start];
   for (let i = 0; i < queue.length; i++) {
     const c = queue[i];
-    const key = stateKey(c);
-    if (visit(c, () => pathTo(key))) return;
+    const k = id(c);
+    if (visit(c, () => pathTo(k))) return;
     for (const [move, next] of neighbours(board, c)) {
-      if (!next || parent.has(stateKey(next))) continue;
-      parent.set(stateKey(next), { from: key, move, cap: next });
+      if (!next) continue;
+      const nk = id(next);
+      if (from[nk] !== UNSEEN) continue;
+      from[nk] = k;
+      via[nk] = move;
       queue.push(next);
     }
   }
 }
+const UNSEEN = -2;
+const START = -1;
 
 /** Every resting spot the capsule can reach from where it is now. */
 export function reachablePlacements(board: Board, start: Capsule): Placement[] {
   const out: Placement[] = [];
-  const seen = new Set<string>();
+  const seen = new Set<number>();
   explore(board, start, c => {
     if (tryMove(board, c, 1, 0)) return; // not resting
     const key = resultKey(c);
@@ -238,12 +257,17 @@ function heightPenalty(b: Board): number {
  * returns the most lines any single drop would clear (2+ means a chain is ready to go).
  */
 export function chainPotential(board: Board): number {
+  // On a settled board (no lines waiting to clear) any new line must run through the dropped
+  // half, so drops that don't make a run of 4 with their neighbours can be skipped without
+  // copying the board. That's most of them, and this check runs a lot.
+  const settled = board.findMatches().length === 0;
   let best = 0;
   for (let col = 0; col < board.cols; col++) {
     let row = board.rows - 1;
     while (row >= 0 && board.get(row, col)) row--;
     if (row < 2) continue; // too close to the top to count on
     for (const color of [Color.Red, Color.Yellow, Color.Blue]) {
+      if (settled && !makesRun(board, row, col, color)) continue;
       const b = board.clone();
       b.set(row, col, { kind: 'pill', color, link: 'none' });
       let lines = 0;
@@ -258,6 +282,16 @@ export function chainPotential(board: Board): number {
   return best;
 }
 
+/** Would a half of `color` at (row, col) complete a run of 4+ across or down? */
+function makesRun(board: Board, row: number, col: number, color: Color): boolean {
+  const run = (dr: number, dc: number) => {
+    let n = 0;
+    for (let r = row + dr, c = col + dc; board.get(r, c)?.color === color; r += dr, c += dc) n++;
+    return n;
+  };
+  return 1 + run(0, -1) + run(0, 1) >= 4 || 1 + run(-1, 0) + run(1, 0) >= 4;
+}
+
 /**
  * Pick where to put the current capsule. With `next` known, the best few first
  * moves are re-scored by the best follow-up with the next capsule.
@@ -266,16 +300,17 @@ export function choosePlacement(
   board: Board, active: Capsule, rng: Rng, skill: CpuSkill, next?: readonly [Color, Color],
   prio: Priorities = { attack: ATTACK_BONUS, setup: CHAIN_SETUP_BONUS * skill.chainBuilding, height: 1 },
 ): Placement | null {
+  // Each spot is played out once; the look-ahead and chain check below reuse the result.
   const options = reachablePlacements(board, active).map(p => {
     const o = simulate(board, p.final, prio);
-    return { ...p, score: o ? o.gain + evaluateBoard(o.board, prio.height) : -1e9, sends: o?.sent ?? 0 };
+    return { ...p, score: o ? o.gain + evaluateBoard(o.board, prio.height) : -1e9, sends: o?.sent ?? 0, outcome: o };
   });
   if (options.length === 0) return null;
   options.sort((a, b) => b.score - a.score);
 
   if (next) {
     for (const p of options.slice(0, LOOKAHEAD_CANDIDATES)) {
-      const o = simulate(board, p.final, prio);
+      const o = p.outcome;
       if (!o || o.won) continue;
       let best = -1e9;
       for (const q of reachablePlacements(o.board, spawnCapsule(next))) {
@@ -288,7 +323,7 @@ export function choosePlacement(
 
   if (prio.setup > 0) {
     for (const p of options.slice(0, CHAIN_CANDIDATES)) {
-      const o = simulate(board, p.final, prio);
+      const o = p.outcome;
       if (!o || o.won) continue;
       const lines = chainPotential(o.board);
       if (lines >= 2) p.score += (lines - 1) * prio.setup;
@@ -296,10 +331,11 @@ export function choosePlacement(
     options.sort((a, b) => b.score - a.score);
   }
 
-  if (rng.next() < skill.mistakeChance) {
-    return options[1 + rng.int(Math.min(skill.topChoices, options.length - 1))] ?? options[0];
-  }
-  return options[0];
+  const pick = rng.next() < skill.mistakeChance
+    ? options[1 + rng.int(Math.min(skill.topChoices, options.length - 1))] ?? options[0]
+    : options[0];
+  const { outcome: _, ...placement } = pick;
+  return placement;
 }
 
 /**
