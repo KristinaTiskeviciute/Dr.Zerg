@@ -28,6 +28,8 @@ const URGENCY_BOOST = 4;
 /** Capsule pieces this close to the top put the CPU in panic mode: survive first, no chain building. */
 const PANIC_ROWS = 6;
 const PANIC_HEIGHT_WEIGHT = 5;
+/** Most time per game step (per CPU) spent working ahead on a decision while it thinks. */
+const THINK_SLICE_MS = 3;
 
 function spawnCapsule(colors: readonly [Color, Color]): Capsule {
   return { row: 0, col: Math.floor(BOARD_COLS / 2) - 1, orientation: 0, colors };
@@ -126,14 +128,31 @@ export function findPath(board: Board, start: Capsule, target: Capsule): Move[] 
   return found;
 }
 
-interface Outcome {
-  board: Board;
-  /** Value of what happened right away: germs cleared, lines, garbage sent, winning. */
-  gain: number;
-  won: boolean;
+/**
+ * What locking a capsule somewhere leads to, kept apart from the CPU's current priorities
+ * (`gainOf`/`scoreOf` add those) so it can be worked out early and re-scored exactly later.
+ */
+interface Result {
+  /** Germs cleared and lines, before the bonus for garbage sent. */
+  base: number;
   /** Garbage pieces this move sends. */
   sent: number;
+  won: boolean;
+  /** The parts of evaluateBoard for the board afterwards. */
+  outlook: number;
+  height: number;
+  breaks: number;
 }
+
+/** A Result that also keeps the board afterwards (for looking ahead from it). */
+interface Played extends Result {
+  board: Board;
+}
+
+/** Value of what happened right away: germs cleared, lines, garbage sent, winning. */
+const gainOf = (r: Result, prio: Priorities) => r.base + r.sent * prio.attack + (r.won ? 1e5 : 0);
+/** Same sum, in the same order, as gain + evaluateBoard. */
+const scoreOf = (r: Result, prio: Priorities) => gainOf(r, prio) + (r.outlook - r.height * prio.height - r.breaks * 8);
 
 /** What the CPU cares about right now: attacking (rises the longer it goes without) vs. staying alive. */
 export interface Priorities {
@@ -145,7 +164,7 @@ export interface Priorities {
 const CALM: Priorities = { attack: ATTACK_BONUS, setup: 0, height: 1 };
 
 /** Lock `final` on a copy of the board and play out all clears and chains. Null if it tops out. */
-function simulate(board: Board, final: Capsule, prio: Priorities = CALM): Outcome | null {
+function play(board: Board, final: Capsule): Played | null {
   const halves = capsuleHalves(final);
   if (halves.some(h => h.pos.row < 0)) return null;
   const b = board.clone();
@@ -159,14 +178,16 @@ function simulate(board: Board, final: Capsule, prio: Priorities = CALM): Outcom
   }
   const won = b.germCount() === 0;
   const sent = lines >= MIN_CLEARS_FOR_GARBAGE ? Math.min(lines, MAX_GARBAGE_PER_ATTACK) : 0;
-  const gain = (germsBefore - b.germCount()) * 150 + lines * 20 + sent * prio.attack + (won ? 1e5 : 0);
-  return { board: b, gain, won, sent };
+  return {
+    board: b, base: (germsBefore - b.germCount()) * 150 + lines * 20, sent, won,
+    outlook: germOutlook(b), height: heightPenalty(b), breaks: colorBreaks(b),
+  };
 }
 
 /** How good is it to lock `final` here (one move, no look-ahead)? Higher is better. */
 export function scorePlacement(board: Board, final: Capsule, prio: Priorities = CALM): number {
-  const o = simulate(board, final, prio);
-  return o ? o.gain + evaluateBoard(o.board, prio.height) : -1e9;
+  const r = play(board, final);
+  return r ? scoreOf(r, prio) : -1e9;
 }
 
 /** Static judgement of a board at rest. */
@@ -299,43 +320,114 @@ function makesRun(board: Board, row: number, col: number, color: Color): boolean
 export function choosePlacement(
   board: Board, active: Capsule, rng: Rng, skill: CpuSkill, next?: readonly [Color, Color],
   prio: Priorities = { attack: ATTACK_BONUS, setup: CHAIN_SETUP_BONUS * skill.chainBuilding, height: 1 },
+  /** Work already done on this capsule (see CpuController); ignored if the board has changed since. */
+  analysis?: Analysis,
 ): Placement | null {
-  // Each spot is played out once; the look-ahead and chain check below reuse the result.
-  const options = reachablePlacements(board, active).map(p => {
-    const o = simulate(board, p.final, prio);
-    return { ...p, score: o ? o.gain + evaluateBoard(o.board, prio.height) : -1e9, sends: o?.sent ?? 0, outcome: o };
-  });
+  const a = analysis?.fits(board, next) ? analysis : new Analysis(board, next);
+  const steps = rank(a, active, prio);
+  let r = steps.next();
+  while (!r.done) r = steps.next();
+  const options = r.value;
   if (options.length === 0) return null;
-  options.sort((a, b) => b.score - a.score);
+  const pick = rng.next() < skill.mistakeChance
+    ? options[1 + rng.int(Math.min(skill.topChoices, options.length - 1))] ?? options[0]
+    : options[0];
+  return { orientation: pick.orientation, col: pick.col, final: pick.final, score: pick.score, sends: pick.sends };
+}
 
-  if (next) {
+/**
+ * Everything one capsule's decision works out about one board, saved as it goes. The CPU fills
+ * it in small steps during its think time, so the decision itself is mostly look-ups. Results
+ * leave out the CPU's priorities, which can shift a little while it thinks.
+ */
+export class Analysis {
+  private readonly board: Board;
+  private readonly signature: string;
+  private readonly spots = new Map<string, Placement[]>();
+  private readonly played = new Map<number, Played | null>();
+  private readonly followUps = new Map<number, (Result | null)[]>();
+  private readonly chains = new Map<number, number>();
+
+  constructor(board: Board, readonly next?: readonly [Color, Color]) {
+    this.board = board.clone();
+    this.signature = boardSignature(board);
+  }
+
+  /** Still the same board and next capsule? (They don't change while a capsule falls, but check.) */
+  fits(board: Board, next?: readonly [Color, Color]): boolean {
+    return next?.[0] === this.next?.[0] && next?.[1] === this.next?.[1] && boardSignature(board) === this.signature;
+  }
+
+  placements(start: Capsule): Placement[] {
+    return cached(this.spots, stateKey(start), () => reachablePlacements(this.board, start));
+  }
+
+  play(final: Capsule): Played | null {
+    return cached(this.played, resultKey(final), () => play(this.board, final));
+  }
+
+  /** Every spot for the next capsule after locking `final` (which led to `after`). */
+  followUpsAfter(final: Capsule, after: Played): (Result | null)[] {
+    return cached(this.followUps, resultKey(final), () =>
+      reachablePlacements(after.board, spawnCapsule(this.next!)).map(q => {
+        const r = play(after.board, q.final);
+        return r && { base: r.base, sent: r.sent, won: r.won, outlook: r.outlook, height: r.height, breaks: r.breaks };
+      }));
+  }
+
+  chainAfter(final: Capsule, after: Played): number {
+    return cached(this.chains, resultKey(final), () => chainPotential(after.board));
+  }
+}
+
+function cached<K, V>(map: Map<K, V>, key: K, make: () => V): V {
+  if (map.has(key)) return map.get(key)!;
+  const v = make();
+  map.set(key, v);
+  return v;
+}
+
+function boardSignature(b: Board): string {
+  let s = '';
+  for (const c of b.cells) s += c ? `${c.kind[0]}${c.color}${c.kind === 'pill' ? c.link[0] : ''},` : '.';
+  return s;
+}
+
+/**
+ * Rank every spot the capsule can reach, best first: score each, re-score the best few by
+ * the best follow-up with the next capsule, then reward leaving a chain ready. Yields between
+ * the expensive pieces so the work can be spread over several steps.
+ */
+function* rank(a: Analysis, active: Capsule, prio: Priorities) {
+  const options = a.placements(active).map(p => {
+    const r = a.play(p.final);
+    return { ...p, score: r ? scoreOf(r, prio) : -1e9, sends: r?.sent ?? 0, result: r };
+  });
+  yield;
+  options.sort((x, y) => y.score - x.score);
+
+  if (a.next) {
     for (const p of options.slice(0, LOOKAHEAD_CANDIDATES)) {
-      const o = p.outcome;
-      if (!o || o.won) continue;
+      const r = p.result;
+      if (!r || r.won) continue;
       let best = -1e9;
-      for (const q of reachablePlacements(o.board, spawnCapsule(next))) {
-        best = Math.max(best, scorePlacement(o.board, q.final, prio));
-      }
-      p.score = o.gain + best;
+      for (const q of a.followUpsAfter(p.final, r)) best = Math.max(best, q ? scoreOf(q, prio) : -1e9);
+      p.score = gainOf(r, prio) + best;
+      yield;
     }
-    options.sort((a, b) => b.score - a.score);
+    options.sort((x, y) => y.score - x.score);
   }
 
   if (prio.setup > 0) {
     for (const p of options.slice(0, CHAIN_CANDIDATES)) {
-      const o = p.outcome;
-      if (!o || o.won) continue;
-      const lines = chainPotential(o.board);
+      const r = p.result;
+      if (!r || r.won) continue;
+      const lines = a.chainAfter(p.final, r);
       if (lines >= 2) p.score += (lines - 1) * prio.setup;
     }
-    options.sort((a, b) => b.score - a.score);
+    options.sort((x, y) => y.score - x.score);
   }
-
-  const pick = rng.next() < skill.mistakeChance
-    ? options[1 + rng.int(Math.min(skill.topChoices, options.length - 1))] ?? options[0]
-    : options[0];
-  const { outcome: _, ...placement } = pick;
-  return placement;
+  return options;
 }
 
 /**
@@ -355,6 +447,9 @@ export class CpuController {
   /** Time since it last sent garbage; the longer, the harder it goes for chains. */
   private sinceAttack = 0;
   private attackPlanned = false;
+  /** Work on the current capsule's decision, done a slice at a time while it thinks. */
+  private analysis: Analysis | null = null;
+  private thinking: ReturnType<typeof rank> | null = null;
 
   constructor(private readonly skill: CpuSkill, seed: number) {
     this.rng = new Rng(seed);
@@ -363,6 +458,26 @@ export class CpuController {
   /** 0 right after an attack, rising to 1 when it's overdue (skill.attackEveryS). */
   get urgency(): number {
     return Math.min(1, this.sinceAttack / (this.skill.attackEveryS * 1000));
+  }
+
+  private priorities(board: Board): Priorities {
+    const boost = 1 + URGENCY_BOOST * this.urgency;
+    return isPanicking(board)
+      ? { attack: ATTACK_BONUS, setup: 0, height: PANIC_HEIGHT_WEIGHT }
+      : { attack: ATTACK_BONUS * boost, setup: CHAIN_SETUP_BONUS * this.skill.chainBuilding * boost, height: 1 };
+  }
+
+  /**
+   * While it "thinks", do a slice of the decision's work each step and keep the results,
+   * so the decision itself is quick. It still decides at the same moment and the same way.
+   */
+  private thinkAhead(game: Game, c: Capsule, next?: readonly [Color, Color]): void {
+    if (!this.analysis) this.analysis = new Analysis(game.board, next);
+    if (!this.thinking) this.thinking = rank(this.analysis, c, this.priorities(game.board));
+    const until = performance.now() + THINK_SLICE_MS;
+    while (performance.now() < until) {
+      if (this.thinking.next().done) break;
+    }
   }
 
   poll(game: Game, dt: number): StepInput {
@@ -383,17 +498,20 @@ export class CpuController {
       this.actionTimer = 0;
       this.path = null;
       this.pathFrom = '';
+      this.analysis = null;
+      this.thinking = null;
     }
 
     if (!this.target && !this.giveUp) {
       this.thinkLeft -= dt;
-      if (this.thinkLeft > 0) return {};
       const next = this.skill.lookahead ? game.nextColors : undefined;
-      const boost = 1 + URGENCY_BOOST * this.urgency;
-      const prio: Priorities = isPanicking(game.board)
-        ? { attack: ATTACK_BONUS, setup: 0, height: PANIC_HEIGHT_WEIGHT }
-        : { attack: ATTACK_BONUS * boost, setup: CHAIN_SETUP_BONUS * this.skill.chainBuilding * boost, height: 1 };
-      const p = choosePlacement(game.board, c, this.rng, this.skill, next, prio);
+      if (this.thinkLeft > 0) {
+        this.thinkAhead(game, c, next);
+        return {};
+      }
+      const p = choosePlacement(game.board, c, this.rng, this.skill, next, this.priorities(game.board), this.analysis ?? undefined);
+      this.analysis = null;
+      this.thinking = null;
       if (p) {
         this.target = p.final;
         this.attackPlanned = p.sends > 0;
