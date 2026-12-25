@@ -4,7 +4,7 @@ A browser falling-capsule puzzle game. Line up four of a color to squash the ger
 
 ## Run locally
 
-Needs Node.js 22 or newer (Wrangler, which runs the relay and deploys, requires it).
+Needs Node.js 22 or newer (Wrangler, which runs the relay and deploys, requires it). With nvm, run `nvm use` in this folder first (`.nvmrc` picks Node 24).
 
 ```sh
 npm install

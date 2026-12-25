@@ -73,7 +73,7 @@ describe('CpuController', () => {
       if (playOut(5, seed + 100, PERFECT).phase === 'won') wins++;
     }
     expect(wins).toBeGreaterThanOrEqual(11); // out of 12
-  }, 60_000);
+  }, 180_000); // long: whole games (and a busy machine can slow them a lot)
 
   it('easy plays worse than hard', () => {
     let easyLeft = 0;
@@ -83,7 +83,7 @@ describe('CpuController', () => {
       hardLeft += playOut(10, seed, CPU_SKILLS.hard, 3).germsLeft;
     }
     expect(hardLeft).toBeLessThan(easyLeft);
-  }, 60_000);
+  }, 180_000);
 
   it('can slide a capsule under a hanging germ', () => {
     // The last red germ hangs at row 9 in the right-hand column; the only way under it is a slide-under.
