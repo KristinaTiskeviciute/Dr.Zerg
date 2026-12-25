@@ -62,7 +62,14 @@ const SNAPSHOT_KEEPALIVE_MS = 500;
 const settings: Settings = loadSettings();
 let session: Session | null = null;
 let paused = false;
-let acc = 0;
+/**
+ * Game time not yet stepped. Starts at half a step, as far as possible from the point where
+ * a step is due, so tiny wobbles in frame timing don't decide whether a frame gets a step.
+ */
+const ACC_START = SIM_STEP_MS / 2;
+/** A frame this close to one game step long counts as exactly one (see frame()). */
+const FRAME_SNAP_MS = 1;
+let acc = ACC_START;
 let lastTime = performance.now();
 
 /** Your own board in the current session. */
@@ -288,7 +295,7 @@ function showMenu(): void {
 
 function enterPlay(): void {
   paused = false;
-  acc = 0;
+  acc = ACC_START;
   youFx.reset();
   opponents.reset();
   keyboard.enabled = true;
@@ -689,7 +696,7 @@ function nextRound(): void {
   session.seats = session.seats.map(s => (s.kind === 'cpu' ? newCpu(s.skill) : s));
   session.startAt = performance.now() + START_COUNTDOWN_MS;
   paused = false;
-  acc = 0;
+  acc = ACC_START;
   youFx.reset();
   opponents.reset();
   resetInputs();
@@ -958,7 +965,12 @@ function applyShake(c: HTMLCanvasElement, fx: BoardEffects, now: number): void {
 }
 
 function frame(now: number): void {
-  const dt = Math.min(now - lastTime, MAX_FRAME_MS);
+  // On a 60 Hz screen frames arrive every 16.7 ms give or take a fraction of a millisecond.
+  // Counted as measured, that wobble kept tipping the step count to 0 or 2 (about 15% of
+  // frames), so moves landed a frame early or late. Counted as exactly one step, every
+  // frame gets one. Other refresh rates and real hitches are counted as measured.
+  const elapsed = Math.min(now - lastTime, MAX_FRAME_MS);
+  const dt = Math.abs(elapsed - SIM_STEP_MS) < FRAME_SNAP_MS ? SIM_STEP_MS : elapsed;
   lastTime = now;
   pad.poll();
   if (session) updateMusicRate();
