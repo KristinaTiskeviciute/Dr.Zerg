@@ -100,7 +100,7 @@ function drawIncoming(
   colors.slice(0, 9).forEach((color, i) => {
     const x = left + 2 + (i % 3) * size;
     const y = bottom - size * (1 + Math.floor(i / 3));
-    const img = paint(`pill:${color}:none`, shade(pillGrid('none'), true), colorsFor(color));
+    const img = paint(`pill:${color}:none`, () => [shade(pillGrid('none'), true), colorsFor(color)]);
     ctx.drawImage(img, x, y, size, size);
   });
 }
@@ -152,9 +152,14 @@ export function drawBottle(ctx: CanvasRenderingContext2D, gx: number, gy: number
 
 const spriteCache = new Map<string, HTMLCanvasElement>();
 
-function paint(key: string, grid: Grid, colors: Record<string, string>): HTMLCanvasElement {
+/**
+ * The sprite for `key`, painted the first time it's asked for. `make` builds its grid and
+ * colors only then: building them (rotating, shading) on every draw was most of a frame's work.
+ */
+function paint(key: string, make: () => [Grid, Record<string, string>]): HTMLCanvasElement {
   let c = spriteCache.get(key);
   if (c) return c;
+  const [grid, colors] = make();
   c = document.createElement('canvas');
   c.width = grid[0].length;
   c.height = grid.length;
@@ -181,13 +186,13 @@ function colorsFor(color: Color): Record<string, string> {
 
 /** One capsule half. `link` points at its partner; that side is flat so the halves join. */
 export function drawCapsuleHalf(ctx: CanvasRenderingContext2D, px: number, py: number, color: Color, link: Link): void {
-  const img = paint(`pill:${color}:${link}`, shade(pillGrid(link), true), colorsFor(color));
+  const img = paint(`pill:${color}:${link}`, () => [shade(pillGrid(link), true), colorsFor(color)]);
   ctx.drawImage(img, Math.round(px), Math.round(py));
 }
 
 /** A germ. Each color has its own design (see sprites.ts); `frame` 0/1 is the wiggle. */
 export function drawGerm(ctx: CanvasRenderingContext2D, px: number, py: number, color: Color, frame: number): void {
-  const img = paint(`germ:${color}:${frame}`, shade(germFrame(color, frame), false), colorsFor(color));
+  const img = paint(`germ:${color}:${frame}`, () => [shade(germFrame(color, frame), false), colorsFor(color)]);
   ctx.drawImage(img, Math.round(px), Math.round(py));
 }
 
@@ -201,11 +206,11 @@ function drawPop(ctx: CanvasRenderingContext2D, px: number, py: number, cell: Ce
   const hold = cell.kind === 'germ' ? 0.45 : 0.25;
   if (t < hold) {
     const blink = Math.floor(t * 16) % 2 === 1;
-    const grid = cell.kind === 'germ' ? germDefeated(cell.color) : pillGrid(cell.link);
+    const grid = () => (cell.kind === 'germ' ? germDefeated(cell.color) : pillGrid(cell.link));
     const key = `${cell.kind}:${cell.color}:${cell.kind === 'pill' ? cell.link : 'x'}`;
     const img = cell.kind === 'pill' || blink
-      ? paint(`white:${key}`, grid, ALL_WHITE)
-      : paint(`defeated:${key}`, shade(grid, false), colorsFor(cell.color));
+      ? paint(`white:${key}`, () => [grid(), ALL_WHITE])
+      : paint(`defeated:${key}`, () => [shade(grid(), false), colorsFor(cell.color)]);
     // A tiny squash as it's hit
     const squash = cell.kind === 'germ' && blink ? 1 : 0;
     ctx.drawImage(img, Math.round(px), Math.round(py) + squash, 16, 16 - squash);
