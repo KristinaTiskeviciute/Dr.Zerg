@@ -42,7 +42,7 @@ export function drawBoard(ctx: CanvasRenderingContext2D, view: BoardView, x: num
   const s = CELL_PX;
   const gridX = x + FRAME;
   const gridY = y + FRAME + (NECK_ROWS + 1) * s;
-  drawBottle(ctx, gridX, gridY, view.cols, view.rows);
+  drawBottleCached(ctx, gridX, gridY, view.cols, view.rows);
 
   const previewX = gridX + (view.cols / 2 - 1) * s;
   const previewY = gridY - (NECK_ROWS + 1) * s + 1;
@@ -103,6 +103,29 @@ function drawIncoming(
     const img = paint(`pill:${color}:none`, () => [shade(pillGrid('none'), true), colorsFor(color)]);
     ctx.drawImage(img, x, y, size, size);
   });
+}
+
+const bottleCache = new Map<string, HTMLCanvasElement>();
+
+/**
+ * The bottle, painted once per size and then copied: it looks the same every frame, and
+ * painting it square by square for every board was a fair share of each frame's drawing.
+ */
+function drawBottleCached(ctx: CanvasRenderingContext2D, gx: number, gy: number, cols: number, rows: number): void {
+  // Only whole-pixel positions copy exactly (they always are; just in case).
+  if (!Number.isInteger(gx) || !Number.isInteger(gy)) return drawBottle(ctx, gx, gy, cols, rows);
+  // The bottle reaches FRAME pixels out to the sides and below, and the neck's frame 2 pixels above the neck.
+  const above = NECK_ROWS * CELL_PX + 2;
+  const key = `${cols}x${rows}`;
+  let img = bottleCache.get(key);
+  if (!img) {
+    img = document.createElement('canvas');
+    img.width = cols * CELL_PX + FRAME * 2;
+    img.height = above + rows * CELL_PX + FRAME;
+    drawBottle(img.getContext('2d')!, FRAME, above, cols, rows);
+    bottleCache.set(key, img);
+  }
+  ctx.drawImage(img, gx - FRAME, gy - above);
 }
 
 /** Pixel bottle with a neck. (gx, gy) is the top-left of the playfield grid. */
