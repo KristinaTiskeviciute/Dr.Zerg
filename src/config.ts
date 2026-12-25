@@ -40,7 +40,7 @@ export const SOFT_DROP_MULTIPLIER = 10;
 // capsules fall faster they shrink, down to the FAST_ values at the fastest fall (see fastFeel).
 export const DAS_DELAY_MS = 267;
 export const DAS_REPEAT_MS = 100;
-export const FAST_DAS_DELAY_MS = 150;
+export const FAST_DAS_DELAY_MS = 117; // 7 steps (was 150; felt slow at high speed)
 export const FAST_DAS_REPEAT_MS = 50;
 /** At this fall interval and slower, controls keep their normal timings; faster, they speed up. */
 export const FEEL_SCALE_FROM_MS = 500;
@@ -57,6 +57,14 @@ export const ENTRY_DELAY_MS = 350;
  * so the capsule hangs at the top as usual and you can turn or move it first.
  */
 export const SOFT_DROP_CARRY_MS = ENTRY_DELAY_MS;
+/** …shrinking to this at the fastest fall (see fastFeel), like auto-repeat: the full pause felt slow there. */
+export const FAST_SOFT_DROP_CARRY_MS = 200;
+/**
+ * Left/right still held when a new capsule appears: it waits this long before it starts moving
+ * at the fastest fall (3 steps). At normal speeds it's the usual DAS_DELAY_MS; it shrinks quickly
+ * as the fall speeds up (about 117 ms at the start of Speed Hi), since waiting felt slow there.
+ */
+export const FAST_HELD_CARRY_MS = 50; // trying 3 steps (tried 83: a smidge too long; then 67)
 
 // --- Clearing and gravity ---
 export const CLEAR_ANIMATION_MS = 420;

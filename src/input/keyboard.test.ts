@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { DAS_DELAY_MS, DAS_REPEAT_MS, FAST_DAS_DELAY_MS, FAST_DAS_REPEAT_MS, MIN_FALL_INTERVAL_MS, SOFT_DROP_CARRY_MS } from '../config';
-import { dasTimings, KeyboardInput } from './keyboard';
+import {
+  DAS_DELAY_MS, DAS_REPEAT_MS, FAST_DAS_DELAY_MS, FAST_DAS_REPEAT_MS, FAST_HELD_CARRY_MS, FAST_SOFT_DROP_CARRY_MS, FALL_INTERVAL_MS,
+  MIN_FALL_INTERVAL_MS, SOFT_DROP_CARRY_MS,
+} from '../config';
+import { dasTimings, heldCarryMs, KeyboardInput, softDropCarryMs } from './keyboard';
 
 const STEP = 1000 / 60;
 
@@ -35,8 +38,8 @@ describe('dasTimings', () => {
     kb.enabled = true;
     kb.press('right');
     let n = 0;
-    for (let t = 0; t < 180; t += STEP) if (kb.poll(STEP, MIN_FALL_INTERVAL_MS).right) n++;
-    expect(n).toBe(2); // the press, then the first repeat at 150 ms (slow speeds: not until 267 ms)
+    for (let t = 0; t < 160; t += STEP) if (kb.poll(STEP, MIN_FALL_INTERVAL_MS).right) n++;
+    expect(n).toBe(2); // the press, then the first repeat at 117 ms (slow speeds: not until 267 ms)
   });
 });
 
@@ -55,6 +58,23 @@ describe('KeyboardInput', () => {
     kb.onNewCapsule();
     expect(movesOver(DAS_DELAY_MS - 20)).toBe(0);
     expect(movesOver(300)).toBeGreaterThan(2);
+  });
+
+  it('the pause for a direction held into a new capsule is shorter at high speed', () => {
+    expect(heldCarryMs(FALL_INTERVAL_MS.med)).toBe(DAS_DELAY_MS); // normal speeds: unchanged
+    expect(heldCarryMs(FALL_INTERVAL_MS.high)).toBeLessThan(130); // start of Speed Hi: ~117 ms
+    expect(heldCarryMs(MIN_FALL_INTERVAL_MS)).toBeCloseTo(FAST_HELD_CARRY_MS);
+
+    const { kb, key } = setup();
+    const hi = FALL_INTERVAL_MS.high;
+    key('keydown', 'ArrowRight');
+    for (let t = 0; t < 500; t += STEP) kb.poll(STEP, hi); // fully auto-repeating
+    kb.onNewCapsule();
+    const at: number[] = [];
+    for (let t = 0; t < 400; t += STEP) if (kb.poll(STEP, hi).right) at.push(t);
+    expect(at[0]).toBeGreaterThanOrEqual(heldCarryMs(hi) - STEP); // pause first, now ~117 ms
+    expect(at[0]).toBeLessThan(dasTimings(hi).delay - STEP); // shorter than the usual delay
+    expect(at[1] - at[0]).toBeLessThan(dasTimings(hi).repeat + STEP); // then repeats at the normal rate
   });
 
   it('a fresh press right after the spawn moves at once', () => {
@@ -87,6 +107,22 @@ describe('KeyboardInput', () => {
     for (; t < SOFT_DROP_CARRY_MS - 20; t += STEP) expect(kb.poll(STEP).softDrop).toBe(false);
     for (; t < SOFT_DROP_CARRY_MS + 20; t += STEP) kb.poll(STEP);
     expect(kb.poll(STEP).softDrop).toBe(true);
+  });
+
+  it('the carry pause is shorter at high speed: full at Med, shorter at Hi, shortest at the fastest fall', () => {
+    expect(softDropCarryMs(FALL_INTERVAL_MS.med)).toBe(SOFT_DROP_CARRY_MS);
+    expect(softDropCarryMs(FALL_INTERVAL_MS.high)).toBeLessThan(SOFT_DROP_CARRY_MS);
+    expect(softDropCarryMs(FALL_INTERVAL_MS.high)).toBeGreaterThan(FAST_SOFT_DROP_CARRY_MS);
+    expect(softDropCarryMs(MIN_FALL_INTERVAL_MS)).toBe(FAST_SOFT_DROP_CARRY_MS);
+
+    const { kb, key } = setup();
+    key('keydown', 'ArrowDown');
+    kb.poll(STEP, MIN_FALL_INTERVAL_MS);
+    kb.onNewCapsule();
+    let t = 0;
+    for (; t < FAST_SOFT_DROP_CARRY_MS - 20; t += STEP) expect(kb.poll(STEP, MIN_FALL_INTERVAL_MS).softDrop).toBe(false);
+    for (; t < FAST_SOFT_DROP_CARRY_MS + 20; t += STEP) kb.poll(STEP, MIN_FALL_INTERVAL_MS);
+    expect(kb.poll(STEP, MIN_FALL_INTERVAL_MS).softDrop).toBe(true);
   });
 
   it('letting go of down during the carry pause cancels it', () => {

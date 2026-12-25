@@ -1,6 +1,6 @@
 import {
   DAS_DELAY_MS, DAS_REPEAT_MS, FAST_DAS_DELAY_MS, FAST_DAS_REPEAT_MS, fastFeel,
-  SOFT_DROP_CARRY_MS,
+  FAST_HELD_CARRY_MS, FAST_SOFT_DROP_CARRY_MS, SOFT_DROP_CARRY_MS,
 } from '../config';
 import { StepInput } from '../core/game';
 import { isTyping } from '../ui/chat';
@@ -28,6 +28,22 @@ export function dasTimings(fallIntervalMs?: number): { delay: number; repeat: nu
   };
 }
 
+/** How long down held into a new capsule waits before dropping it: shorter as the capsules fall faster. */
+export function softDropCarryMs(fallIntervalMs?: number): number {
+  if (fallIntervalMs === undefined) return SOFT_DROP_CARRY_MS;
+  return SOFT_DROP_CARRY_MS + (FAST_SOFT_DROP_CARRY_MS - SOFT_DROP_CARRY_MS) * fastFeel(fallIntervalMs);
+}
+
+/**
+ * How long left/right held into a new capsule waits before moving it. The usual auto-repeat
+ * delay at normal speeds; shrinks faster than that as the fall speeds up (square root of
+ * fastFeel), so it's already clearly shorter at the start of Speed Hi.
+ */
+export function heldCarryMs(fallIntervalMs?: number): number {
+  if (fallIntervalMs === undefined) return DAS_DELAY_MS;
+  return DAS_DELAY_MS + (FAST_HELD_CARRY_MS - DAS_DELAY_MS) * Math.sqrt(fastFeel(fallIntervalMs));
+}
+
 /**
  * Turns key events into per-step game input, with DAS for sideways movement:
  * one move on press, then auto-repeat (see dasTimings).
@@ -40,12 +56,14 @@ export class KeyboardInput {
   private dasTimer = 0;
   private repeating = false;
   private freshPress = false;
+  /** The held direction was carried over into a new capsule: its first move waits heldCarryMs. */
+  private carried = false;
   /**
    * Keys held over from the previous capsule (soft drop): ignored until pressed again, or
-   * until carryTimer runs out while still held.
+   * until it has been held for softDropCarryMs.
    */
   private readonly blocked = new Set<Action>();
-  private carryTimer = 0;
+  private carryHeld = 0;
   /** While false, keys pass through untouched (so Space still works on menu buttons). */
   enabled = false;
   /** Touch controls: one-column moves waiting their turn (a quick drag can ask for several at once). */
@@ -95,18 +113,20 @@ export class KeyboardInput {
   }
 
   /**
-   * Call when a new capsule spawns. A held soft drop waits SOFT_DROP_CARRY_MS (or a fresh press);
-   * a held left/right restarts its auto-repeat (no instant move, then DAS as if newly held).
+   * Call when a new capsule spawns. A held soft drop waits softDropCarryMs (or a fresh press);
+   * a held left/right restarts its auto-repeat: no instant move, a pause (heldCarryMs), then
+   * auto-repeat as usual.
    */
   onNewCapsule(): void {
     if (this.held.has('softDrop')) {
       this.blocked.add('softDrop');
-      this.carryTimer = SOFT_DROP_CARRY_MS;
+      this.carryHeld = 0;
     }
     if (this.horizontal && this.held.has(this.horizontal)) {
       this.freshPress = false;
       this.repeating = false;
       this.dasTimer = 0;
+      this.carried = true;
     }
   }
 
@@ -114,8 +134,8 @@ export class KeyboardInput {
   poll(dt: number, fallIntervalMs?: number): StepInput {
     const das = dasTimings(fallIntervalMs);
     if (this.blocked.has('softDrop') && this.held.has('softDrop')) {
-      this.carryTimer -= dt;
-      if (this.carryTimer <= 0) this.blocked.delete('softDrop');
+      this.carryHeld += dt;
+      if (this.carryHeld >= softDropCarryMs(fallIntervalMs)) this.blocked.delete('softDrop');
     }
     const out: StepInput = {
       rotateCW: this.pressed.has('rotateCW'),
@@ -132,11 +152,14 @@ export class KeyboardInput {
         this.freshPress = false;
         this.dasTimer = 0;
         this.repeating = false;
+        this.carried = false;
       } else if (this.held.has(this.horizontal)) {
         this.dasTimer += dt;
-        if (!this.repeating && this.dasTimer >= das.delay) {
+        const delay = this.carried ? heldCarryMs(fallIntervalMs) : das.delay;
+        if (!this.repeating && this.dasTimer >= delay) {
           out[this.horizontal] = true;
           this.repeating = true;
+          this.carried = false;
           this.dasTimer = 0;
         } else if (this.repeating && this.dasTimer >= das.repeat) {
           out[this.horizontal] = true;
@@ -149,6 +172,7 @@ export class KeyboardInput {
         this.horizontal = this.held.has(other) ? other : null;
         this.dasTimer = 0;
         this.repeating = false;
+        this.carried = false;
       }
     }
 
