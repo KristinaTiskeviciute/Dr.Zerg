@@ -1,6 +1,6 @@
 import { BOARD_COLS, CpuSkill, MAX_GARBAGE_PER_ATTACK, MIN_CLEARS_FOR_GARBAGE } from '../config';
 import { Board } from './board';
-import { Capsule, capsuleHalves, tryMove, tryRotate } from './capsule';
+import { Capsule, capsuleHalves } from './capsule';
 import { Game, StepInput } from './game';
 import { Rng } from './rng';
 import { Color } from './types';
@@ -44,37 +44,44 @@ const stateKey = (c: Capsule) => `${c.row},${c.col},${c.orientation}`;
  * string: the search computes this for every state it visits.
  */
 function resultKey(c: Capsule): number {
-  const [a, b] = capsuleHalves(c);
-  const ka = ((a.pos.row + 2) * 64 + a.pos.col) * 4 + a.color;
-  const kb = ((b.pos.row + 2) * 64 + b.pos.col) * 4 + b.color;
+  return resultKeyAt(c.row, c.col, c.orientation, c.colors);
+}
+
+/** resultKey from row/col/orientation (halves placed as capsuleHalves places them). */
+function resultKeyAt(row: number, col: number, o: number, colors: readonly [Color, Color]): number {
+  // Half a, then half b: orientation 0 a=here b=right, 1 a=above b=here, 2 a=right b=here, 3 a=here b=above.
+  const ar = o === 1 ? row - 1 : row, ac = o === 2 ? col + 1 : col;
+  const br = o === 3 ? row - 1 : row, bc = o === 0 ? col + 1 : col;
+  const ka = ((ar + 2) * 64 + ac) * 4 + colors[0];
+  const kb = ((br + 2) * 64 + bc) * 4 + colors[1];
   return ka < kb ? ka * 1e5 + kb : kb * 1e5 + ka;
 }
 
-// Sideways moves and rotations come before 'down', so among equally short paths the
-// search prefers lining up high and dropping, and only tucks in late when it has to.
-function neighbours(board: Board, c: Capsule): [Move, Capsule | null][] {
-  return [
-    ['left', tryMove(board, c, 0, -1)],
-    ['right', tryMove(board, c, 0, 1)],
-    ['cw', tryRotate(board, c, true)],
-    ['ccw', tryRotate(board, c, false)],
-    ['down', tryMove(board, c, 1, 0)],
-  ];
+/** Does a capsule fit here? Same as fits() in capsule.ts, without building objects. */
+function fitsAt(board: Board, row: number, col: number, o: number): boolean {
+  if (!board.isFree(row, col)) return false;
+  return o % 2 === 0 ? board.isFree(row, col + 1) : board.isFree(row - 1, col);
 }
 
 /**
  * Breadth-first search over every way the capsule can move (down, sideways and rotating
- * at any height), so tucks and slide-unders are found too. Calls `visit` for each state;
- * stop early by returning true.
+ * at any height), so tucks and slide-unders are found too. Calls `visit` for each state
+ * (row, col, orientation); stop early by returning true.
+ *
+ * Moves are tried in this order: left, right, cw, ccw, down. Sideways moves and rotations
+ * come before 'down', so among equally short paths the search prefers lining up high and
+ * dropping, and only tucks in late when it has to. Rotating works like tryRotate: if the
+ * turned capsule doesn't fit, it tries one column to the left (wall kick).
  */
 function explore(
-  board: Board, start: Capsule, visit: (c: Capsule, path: () => Move[]) => boolean | void,
+  board: Board, start: Capsule,
+  visit: (row: number, col: number, o: number, path: () => Move[]) => boolean | void,
 ): void {
-  // States are numbered by row/col/orientation (rows from -2, cols from -2: a capsule can poke
-  // one row above the bottle). Plain arrays instead of a Map with string keys: this search
-  // runs a dozen times per CPU decision and again on every step the capsule moves.
+  // States are numbered by row/col/orientation (rows and cols from -2: a capsule can poke one
+  // row above the bottle). Plain numbers and arrays, no objects: this search runs a dozen
+  // times per CPU decision and again on every step the capsule moves.
   const width = board.cols + 4;
-  const id = (c: Capsule) => ((c.row + 2) * width + c.col + 2) * 4 + c.orientation;
+  const id = (row: number, col: number, o: number) => ((row + 2) * width + col + 2) * 4 + o;
   const from = new Int32Array((board.rows + 4) * width * 4).fill(UNSEEN);
   const via: Move[] = [];
   const pathTo = (k: number) => {
@@ -82,20 +89,35 @@ function explore(
     for (let p = k; from[p] !== START; p = from[p]) moves.push(via[p]);
     return moves.reverse();
   };
-  from[id(start)] = START;
-  const queue: Capsule[] = [start];
-  for (let i = 0; i < queue.length; i++) {
-    const c = queue[i];
-    const k = id(c);
-    if (visit(c, () => pathTo(k))) return;
-    for (const [move, next] of neighbours(board, c)) {
-      if (!next) continue;
-      const nk = id(next);
-      if (from[nk] !== UNSEEN) continue;
+  const queue: number[] = [id(start.row, start.col, start.orientation)];
+  from[queue[0]] = START;
+  let k = 0;
+  /** Queue the state if the capsule fits there; true if it fits (seen before or not). */
+  const reach = (row: number, col: number, o: number, move: Move) => {
+    if (!fitsAt(board, row, col, o)) return false;
+    const nk = id(row, col, o);
+    if (from[nk] === UNSEEN) {
       from[nk] = k;
       via[nk] = move;
-      queue.push(next);
+      queue.push(nk);
     }
+    return true;
+  };
+  for (let i = 0; i < queue.length; i++) {
+    k = queue[i];
+    const o = k & 3;
+    const cell = k >> 2;
+    const col = (cell % width) - 2;
+    const row = Math.floor(cell / width) - 2;
+    const here = k;
+    if (visit(row, col, o, () => pathTo(here))) return;
+    reach(row, col - 1, o, 'left');
+    reach(row, col + 1, o, 'right');
+    const cw = (o + 1) & 3;
+    if (!reach(row, col, cw, 'cw')) reach(row, col - 1, cw, 'cw');
+    const ccw = (o + 3) & 3;
+    if (!reach(row, col, ccw, 'ccw')) reach(row, col - 1, ccw, 'ccw');
+    reach(row + 1, col, o, 'down');
   }
 }
 const UNSEEN = -2;
@@ -105,12 +127,13 @@ const START = -1;
 export function reachablePlacements(board: Board, start: Capsule): Placement[] {
   const out: Placement[] = [];
   const seen = new Set<number>();
-  explore(board, start, c => {
-    if (tryMove(board, c, 1, 0)) return; // not resting
-    const key = resultKey(c);
+  explore(board, start, (row, col, o) => {
+    if (fitsAt(board, row + 1, col, o)) return; // not resting
+    const key = resultKeyAt(row, col, o, start.colors);
     if (seen.has(key)) return;
     seen.add(key);
-    out.push({ orientation: c.orientation, col: c.col, final: c, score: 0, sends: 0 });
+    const final: Capsule = { row, col, orientation: o as Capsule['orientation'], colors: start.colors };
+    out.push({ orientation: final.orientation, col, final, score: 0, sends: 0 });
   });
   return out;
 }
@@ -119,8 +142,8 @@ export function reachablePlacements(board: Board, start: Capsule): Placement[] {
 export function findPath(board: Board, start: Capsule, target: Capsule): Move[] | null {
   const want = resultKey(target);
   let found: Move[] | null = null;
-  explore(board, start, (c, path) => {
-    if (resultKey(c) === want && !tryMove(board, c, 1, 0)) {
+  explore(board, start, (row, col, o, path) => {
+    if (resultKeyAt(row, col, o, start.colors) === want && !fitsAt(board, row + 1, col, o)) {
       found = path();
       return true;
     }
@@ -163,7 +186,10 @@ export interface Priorities {
 
 const CALM: Priorities = { attack: ATTACK_BONUS, setup: 0, height: 1 };
 
-/** Lock `final` on a copy of the board and play out all clears and chains. Null if it tops out. */
+/**
+ * Lock `final` on a copy of the board and play out all clears and chains. Null if it tops out,
+ * including leaving the cells where the next capsule appears filled (that loses the round too).
+ */
 function play(board: Board, final: Capsule): Played | null {
   const halves = capsuleHalves(final);
   if (halves.some(h => h.pos.row < 0)) return null;
@@ -177,6 +203,7 @@ function play(board: Board, final: Capsule): Played | null {
     while (b.gravityStep());
   }
   const won = b.germCount() === 0;
+  if (!won && spawnBlocked(b)) return null;
   const sent = lines >= MIN_CLEARS_FOR_GARBAGE ? Math.min(lines, MAX_GARBAGE_PER_ATTACK) : 0;
   return {
     board: b, base: (germsBefore - b.germCount()) * 150 + lines * 20, sent, won,
@@ -259,6 +286,12 @@ function colorBreaks(b: Board): number {
   return n;
 }
 
+/** The next capsule can't appear: its cells in the top row are taken. */
+function spawnBlocked(b: Board): boolean {
+  const col = Math.floor(BOARD_COLS / 2) - 1; // as in spawnCapsule
+  return b.get(0, col) !== null || b.get(0, col + 1) !== null;
+}
+
 /** Tall stacks are risky, and anything near the spawn is deadly. */
 function heightPenalty(b: Board): number {
   let p = 0;
@@ -267,7 +300,10 @@ function heightPenalty(b: Board): number {
     for (let r = 0; r < b.rows; r++) if (b.get(r, c)) { top = r; break; }
     const h = b.rows - top;
     p += h * h * 0.15;
-    if ((c === 3 || c === 4) && top <= 3) p += 2000;
+    // Right under the spawn: keep at least two rows free there. (At level 20 the germs
+    // already reach row 3, so the 2000 alone can't tell boards apart.)
+    if ((c === 3 || c === 4) && top <= 1) p += 4000;
+    else if ((c === 3 || c === 4) && top <= 3) p += 2000;
     else if (top <= 1) p += 300;
   }
   return p;
